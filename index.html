@@ -522,7 +522,7 @@ function earnedGels(){
     else if(!d.keep && k!==t) run=0;
     k=addDays(k,1);
   }
-  return earned;
+  return earned+bonusGels();
 }
 const usedGels = () => Object.keys(S.frozen||{}).filter(k=>!dayInfo(k).full).length;
 const gelsLeft = () => Math.max(0, earnedGels()-usedGels());
@@ -550,12 +550,23 @@ function runAutoFreeze(){
   const n=autoFreeze();
   if(n){ render(); setTimeout(()=>toast(`❄️ ${n} gel${n>1?'s':''} utilisé${n>1?'s':''} automatiquement : ta série est sauvée`),400); }
 }
+// +1 gel pour chaque défi de 30 jours réussi : les 30 jours validés (un jour gelé compte comme validé)
+function chReward(c){
+  if(!c||!c.start||chDays(c)!==30) return false;
+  const id=c.id+':'+c.start; S.chRewards=S.chRewards||{};
+  if(S.chRewards[id]) return false;
+  const t=todayKey();
+  for(let i=0;i<30;i++){ const kk=addDays(c.start,i); if(kk>t) return false; if(!isDone(kk,'c:'+c.id) && !(S.frozen&&S.frozen[kk])) return false; }
+  S.chRewards[id]=1; return true;
+}
+const bonusGels = () => Object.keys(S.chRewards||{}).length;
 function isDone(k,key){ const L=S.log[k]; return !!(L&&L.done&&L.done[key]); }
 function setDone(k,key,val){
   const L=S.log[k]||(S.log[k]={done:{}});
   L.done=L.done||{};
   if(val) L.done[key]=1; else delete L.done[key];
   L.req = tasksFor(k).map(t=>t.key);
+  if(val && key.startsWith('c:')){ const c=S.challenges.find(x=>'c:'+x.id===key); if(c) chReward(c); }
   save();
 }
 function streak(){
@@ -819,7 +830,7 @@ function viewProgres(){
       <p class="muted" style="margin:0;font-size:12.5px">Touche un jour passé pour cocher un oubli, ou un jour à venir pour le geler.</p>
     </div>
     <div class="card gel-card"><div class="row"><span class="gel-ico">❄️</span><div style="flex:1;min-width:0"><h3 style="font-size:17px">Gels de série : ${gelsLeft()}</h3>
-      <p class="muted" style="margin:2px 0 0;font-size:13px">1 gel gagné tous les 10 jours complets d'affilée. Si tu fais au moins les 3/4 de tes tâches, ta série ne monte pas mais ne s'éteint pas. S'il te reste un gel et que tu rates un jour, il est utilisé tout seul pour sauver ta série. Encore ${toNextGel()} jour${toNextGel()>1?'s':''} pour le prochain. Un gel protège ta série un jour où tu ne peux pas tout faire (vacances, malade).</p></div></div></div>
+      <p class="muted" style="margin:2px 0 0;font-size:13px">1 gel gagné tous les 10 jours complets d'affilée, et 1 gel pour chaque défi de 30 jours réussi (les 30 jours validés). Si tu fais au moins les 3/4 de tes tâches, ta série ne monte pas mais ne s'éteint pas. S'il te reste un gel et que tu rates un jour, il est utilisé tout seul pour sauver ta série. Encore ${toNextGel()} jour${toNextGel()>1?'s':''} pour le prochain. Un gel protège ta série un jour où tu ne peux pas tout faire (vacances, malade).</p></div></div></div>
     <div class="stats">
       <div class="stat"><span class="label">Complétion</span><span class="v">${pct} %</span></div>
       <div class="stat"><span class="label">Jours parfaits</span><span class="v">${full}</span></div>
@@ -1394,6 +1405,7 @@ function endDo(type,id,v){
     else { leaveGroupQuiet(a.groupId); S.arc=null; if(v==='repl') endGo='90'; }
   } else if(type==='ch'){
     const c=S.challenges.find(x=>x.id===id); if(!c) return;
+    if(chReward(c)) setTimeout(()=>toast('❄️ Défi de 30 jours réussi : +1 gel de série'),600);
     if(v==='cont') c.start=t; else { c.start=null; if(v==='repl') endGo=String(chDays(c)); }
   }
   save();
