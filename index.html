@@ -458,7 +458,7 @@ function load(){
   try{ const raw=localStorage.getItem(LS_KEY); if(raw){ S=JSON.parse(raw); if(S&&S.v===1){ migrate(); return; } } }catch(e){}
   S=freshState(); save();
 }
-function save(){ try{ localStorage.setItem(LS_KEY, JSON.stringify(S)); }catch(e){} try{ schedulePublish(); }catch(e){} }
+function save(){ S._ts=Date.now(); try{ localStorage.setItem(LS_KEY, JSON.stringify(S)); }catch(e){} try{ schedulePublish(); }catch(e){} try{ scheduleCloud(); }catch(e){} }
 
 // Photos : IndexedDB, avec repli en mémoire
 const mem = {};
@@ -1532,6 +1532,89 @@ function privacyHTML(){
     ${v==='custom'?(SOC.friends.length?`<div class="list">${SOC.friends.map(f=>`<div class="li">${avatar(f.pseudo)}<span class="t">@${esc(f.pseudo)}</span><button class="switch" role="switch" aria-checked="${SOC.viewers.includes(f.id)}" data-act="tglViewer" data-id="${f.id}" aria-label="@${esc(f.pseudo)} peut voir"></button></div>`).join('')}</div>`:'<p class="muted" style="margin:0;font-size:13px">Ajoute des amis pour les choisir ici.</p>'):''}
   </div>`;
 }
+
+/* ---------- Compte sécurisé : pseudo + mot de passe, données sauvegardées en ligne ---------- */
+const ACC={secured:false,lastSync:0,err:'',busy:false,zone:''};
+const loginEmail=uid=>'givre-'+uid+'@clercmilo1-commits.github.io';
+let cloudT=null;
+function scheduleCloud(){ if(!ACC.secured) return; clearTimeout(cloudT); cloudT=setTimeout(cloudPush,2000); }
+async function cloudPush(){
+  const c=sbc(); if(!c||!ACC.secured||!SOC.me) return;
+  try{ const {error}=await c.from('givre_state').upsert({user_id:SOC.me.id,data:S,updated_at:new Date().toISOString()}); if(error) throw error; ACC.lastSync=Date.now(); ACC.err=''; }
+  catch(e){ ACC.err=errText(e); }
+}
+async function cloudPull(){
+  const c=sbc(); if(!c||!ACC.secured||!SOC.me) return false;
+  try{ const {data,error}=await c.from('givre_state').select('data').eq('user_id',SOC.me.id).maybeSingle(); if(error) throw error;
+    ACC.lastSync=Date.now(); ACC.err='';
+    if(data&&data.data&&data.data.v===1&&(data.data._ts||0)>(S._ts||0)){ backupLocal(); S=data.data; migrate(); try{ localStorage.setItem(LS_KEY, JSON.stringify(S)); }catch(e){} return true; }
+    if(!data||(S._ts||0)>((data&&data.data&&data.data._ts)||0)) await cloudPush();
+  }catch(e){ ACC.err=errText(e); }
+  return false;
+}
+function backupLocal(){ try{ localStorage.setItem(LS_KEY+'.avant-compte', JSON.stringify({at:Date.now(),S})); }catch(e){} }
+async function accInit(){
+  const c=sbc(); if(!c) return;
+  try{ const {data:{user}}=await c.auth.getUser(); ACC.secured=!!(user&&user.email&&!user.is_anonymous); }catch(e){}
+  if(ACC.secured&&await cloudPull()){ applyTheme(); render(); }
+}
+document.addEventListener('visibilitychange',async()=>{ if(!ACC.secured) return;
+  if(document.visibilityState==='hidden'){ clearTimeout(cloudT); cloudPush(); }
+  else if(await cloudPull()){ applyTheme(); render(); } });
+function accountHTML(){
+  if(ACC.secured) return `<div class="section"><span class="label">Compte</span>
+    <div class="li"><span class="e" style="background:color-mix(in oklab,var(--ice) 20%,transparent)">🔒</span><span class="t">Compte sécurisé</span><span class="muted" style="font-size:12.5px">${ACC.err?esc(ACC.err):ACC.lastSync?'sauvegardé en ligne':''}</span></div>
+    <p class="muted" style="margin:0;font-size:13.5px">Sur un autre appareil, choisis « Retrouver mon compte » avec ton pseudo @${esc(SOC.me?SOC.me.pseudo:'')} et ton mot de passe. Les photos restent sur ce téléphone.</p></div>`;
+  const z=ACC.zone;
+  return `<div class="section"><span class="label">Compte</span>
+    ${SOC.me?`<p class="muted" style="margin:0;font-size:13.5px">Ajoute un mot de passe pour retrouver ton compte et tes données si tu changes de téléphone ou si tu ouvres Givre ailleurs.</p>`:''}
+    <div class="row">${SOC.me?`<button class="btn small" data-act="accSecureOpen">Sécuriser mon compte</button>`:''}<button class="btn small ghost" data-act="accLoginOpen">Retrouver mon compte</button></div>
+    ${z==='secure'?`<div class="field"><label class="label" for="accPw">Mot de passe (6 caractères minimum)</label><input id="accPw" type="password" autocomplete="new-password"></div>
+      <div class="field"><label class="label" for="accPw2">Retape-le</label><input id="accPw2" type="password" autocomplete="new-password"></div>
+      <button class="btn small" data-act="accSecure" ${ACC.busy?'disabled':''}>${ACC.busy?'…':'Enregistrer le mot de passe'}</button>`:''}
+    ${z==='login'?`<p class="muted" style="margin:0;font-size:13.5px">Tes données de cet appareil seront remplacées par celles du compte (une copie est gardée).</p>
+      <div class="field"><label class="label" for="accP">Pseudo</label><input id="accP" autocomplete="username" autocapitalize="off"></div>
+      <div class="field"><label class="label" for="accW">Mot de passe</label><input id="accW" type="password" autocomplete="current-password"></div>
+      <button class="btn small" data-act="accLogin" ${ACC.busy?'disabled':''}>${ACC.busy?'…':'Me connecter'}</button>`:''}
+    ${ACC.err?`<p class="muted" style="margin:0;font-size:13px;color:var(--danger,#e5484d)">${esc(ACC.err)}</p>`:''}</div>`;
+}
+async function accAction(act){
+  const c=sbc(); if(!c){ toast('Connexion au serveur impossible.'); return; }
+  if(act==='accSecureOpen'){ ACC.zone=ACC.zone==='secure'?'':'secure'; ACC.err=''; setSheet(settingsHTML()); return; }
+  if(act==='accLoginOpen'){ ACC.zone=ACC.zone==='login'?'':'login'; ACC.err=''; setSheet(settingsHTML()); return; }
+  if(act==='accSecure'){
+    const a=document.getElementById('accPw').value,b=document.getElementById('accPw2').value;
+    if(a.length<6){ ACC.err='Mot de passe trop court (6 caractères minimum).'; setSheet(settingsHTML()); return; }
+    if(a!==b){ ACC.err='Les deux mots de passe sont différents.'; setSheet(settingsHTML()); return; }
+    ACC.busy=true; ACC.err=''; setSheet(settingsHTML());
+    try{
+      const {error:e1}=await c.auth.updateUser({email:loginEmail(SOC.me.id)}); if(e1) throw e1;
+      const {error:e2}=await c.auth.updateUser({password:a}); if(e2) throw e2;
+      const {data:{user}}=await c.auth.getUser();
+      if(!user||!user.email) throw new Error('Supabase demande une confirmation par e-mail : coupe « Confirm email » dans Authentication.');
+      ACC.secured=true; ACC.zone=''; await cloudPush(); if(ACC.err) throw new Error(ACC.err);
+      toast('Compte sécurisé 🔒');
+    }catch(e){ ACC.err=errText(e); }
+    ACC.busy=false; setSheet(settingsHTML()); return; }
+  if(act==='accLogin'){
+    const p=(document.getElementById('accP').value||'').trim().replace(/^@/,''),w=document.getElementById('accW').value;
+    if(!p||!w){ ACC.err='Entre ton pseudo et ton mot de passe.'; setSheet(settingsHTML()); return; }
+    ACC.busy=true; ACC.err=''; setSheet(settingsHTML());
+    try{
+      const {data:email,error:e0}=await c.rpc('givre_login_email',{p_pseudo:p}); if(e0) throw e0;
+      if(!email) throw new Error('Aucun compte avec ce pseudo.');
+      const {error:e1}=await c.auth.signInWithPassword({email,password:w});
+      if(e1) throw new Error(/invalid/i.test(e1.message)?'Mot de passe incorrect, ou ce compte n’a pas encore été sécurisé.':e1.message);
+      const {data:{session}}=await c.auth.getSession();
+      const {data:me}=await c.from('profiles').select('*').eq('id',session.user.id).maybeSingle(); SOC.me=me||null;
+      const {data:st,error:e2}=await c.from('givre_state').select('data').eq('user_id',session.user.id).maybeSingle(); if(e2) throw e2;
+      ACC.secured=true; ACC.zone='';
+      if(st&&st.data&&st.data.v===1){ backupLocal(); S=st.data; migrate(); try{ localStorage.setItem(LS_KEY, JSON.stringify(S)); }catch(e){} }
+      ACC.lastSync=Date.now(); await socialLoad(); applyTheme(); closeSheet(true); render(); toast('Compte retrouvé'+(SOC.me?' : @'+SOC.me.pseudo:''));
+    }catch(e){ ACC.err=errText(e); }
+    ACC.busy=false; if(ACC.err) setSheet(settingsHTML()); return; }
+}
+
 function settingsHTML(){
   return `<div class="row"><h2>Réglages</h2><span class="spacer"></span><button class="btn small ghost" data-act="closeSheet">Fermer</button></div>
     <div class="li"><span class="e" style="background:color-mix(in oklab,var(--ice) 20%,transparent)">❄️</span><span class="t">Gels de série : ${gelsLeft()}</span><span class="muted" style="font-size:12.5px">prochain dans ${toNextGel()} j</span></div>
@@ -1542,10 +1625,11 @@ function settingsHTML(){
         <button data-act="theme" data-v="auto" aria-pressed="${S.theme==='auto'}">Auto</button></div></div>
     ${SOC.me?`<div class="field"><label class="label" for="rename">Pseudo (10 caractères max)</label><div class="row"><input id="rename" maxlength="10" autocomplete="off" autocapitalize="off" value="${esc(SOC.me.pseudo)}" style="flex:1;min-width:0"><button class="btn small" data-act="rename">Renommer</button></div></div>`:''}
     ${privacyHTML()}
+    ${accountHTML()}
     <div class="li"><span class="t">Vibrations</span><button class="switch" role="switch" aria-checked="${S.haptics}" data-act="tgl" data-v="haptics" aria-label="Vibrations"></button></div>
     <div class="li"><span class="t">Sons</span><button class="switch" role="switch" aria-checked="${S.sound}" data-act="tgl" data-v="sound" aria-label="Sons"></button></div>
     <div class="section"><span class="label">Sauvegarde</span>
-      <p class="muted" style="margin:0;font-size:13.5px">Tes données restent sur ce téléphone. Copie ta sauvegarde de temps en temps (les photos n'y sont pas).</p>
+      <p class="muted" style="margin:0;font-size:13.5px">${ACC.secured?'Tes données sont aussi sauvegardées en ligne (sauf les photos).':'Tes données restent sur ce téléphone. Sécurise ton compte ou copie ta sauvegarde de temps en temps (les photos n\'y sont pas).'}</p>
       <div class="row"><button class="btn small ghost" data-act="exportData">Copier ma sauvegarde</button><button class="btn small ghost" data-act="importOpen">Restaurer</button></div>
       <div id="ioZone"></div></div>
     <div class="section"><span class="label">Installer sur ton téléphone</span>
@@ -1589,6 +1673,7 @@ document.addEventListener('click', async (ev)=>{
   const act=el.dataset.act, id=el.dataset.id;
   if(endOpen && act!=='endDo') return;
   if(SOCIAL_ACTS.includes(act)){ socialAction(act,el); return; }
+  if(act.startsWith('acc')){ accAction(act); return; }
   switch(act){
     case 'tab': tab=id; closeSheet(true); render(); window.scrollTo({top:0}); if(id==='classement') loadBoard(); break;
     case 'defisTab': defisTab=id; render(); break;
@@ -1756,7 +1841,7 @@ if('serviceWorker' in navigator && location.protocol==='https:' && !/claude|anth
 }
 
 load(); applyTheme(); render(); runAutoFreeze(); checkEnds();
-socialInit().then(()=>{ if(tab==='amis'||tab==='today') render(); });
+socialInit().then(()=>{ if(tab==='amis'||tab==='today') render(); return accInit(); });
 setInterval(()=>{ if(document.hidden) return; runAutoFreeze(); checkEnds(); if(SOC.me) socialLoad(); }, 60000);
 })();
 </script>
